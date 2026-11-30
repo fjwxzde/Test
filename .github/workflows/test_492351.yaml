@@ -1,49 +1,163 @@
-name: Winget Test Disscussion 492351
+# 改编自 https://github.com/DuckDuckStudio/Sundry/blob/main/.github/workflows/test.yaml
+# AGPL v3
+
+name: Test Run
 
 on:
   workflow_dispatch:
 
+permissions: {}
+
 jobs:
-  winget-test:
+  test:
     runs-on: windows-latest
+    env:
+      PYTHONIOENCODING: utf-8
 
     steps:
-      - name: Clean winget log directory
-        shell: pwsh
-        run: |
-          $logDir = "$env:LOCALAPPDATA\Packages\Microsoft.DesktopAppInstaller_8wekyb3d8bbwe\LocalState\DiagOutputDir"
-          Write-Host "Log directory: $logDir"
-
-          if (Test-Path $logDir) {
-            Get-ChildItem -Path $logDir -ErrorAction SilentlyContinue | ForEach-Object {
-              Remove-Item -Path $_.FullName -Recurse -Verbose -ErrorAction SilentlyContinue
-              if (Test-Path $_.FullName) {
-                Write-Warning "Skipped (locked or access denied): $($_.Name)"
-              }
-            }
-            Write-Host "Cleanup finished."
-          } else {
-            Write-Host "Log directory does not exist, nothing to clean."
-          }
-
-          echo "WINGET_LOG_DIR=$logDir" >> $env:GITHUB_ENV
-
-      - name: Check WinGet Info
-        shell: pwsh
-        run: winget --info
-
-      - name: Install KhronosGroup.VulkanSDK version 1.4.328.1
-        shell: pwsh
-        run: winget install --id KhronosGroup.VulkanSDK -s winget -e --version 1.4.328.1 --verbose --accept-package-agreements --accept-source-agreements
-
-      - name: Upgrade KhronosGroup.VulkanSDK to latest version
-        shell: pwsh
-        continue-on-error: true
-        run: winget upgrade --id KhronosGroup.VulkanSDK -s winget -e --verbose --accept-package-agreements --accept-source-agreements
-
-      - name: Upload winget logs
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+      - name: 签出代码
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: winget-logs
-          path: ${{ env.WINGET_LOG_DIR }}
+          persist-credentials: false
+          repository: DuckDuckStudio/Sundry
+
+      - name: 配置 Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: 3.15.x
+
+      - name: 安装 uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+
+      - name: 安装依赖
+        run: uv sync
+
+      - name: 更新版本号
+        run: uv run "自动化脚本/修改版本号.py" "123.456.789"
+
+      - name: 假装静默
+        shell: bash
+        run: |-
+          echo "[DEBUG] 先通过修改源代码来假装获取到了用户输入，从而假装静默..."
+          uv run "./自动化脚本/假装静默.py"
+
+      - name: 整理源码
+        shell: bash
+        run: |-
+          cp -v LICENSE src/LICENSE
+          mkdir Release
+          mkdir Release/src
+          cp -rv src/ Release
+          cp -v LICENSE Release/src
+          cp -v pyproject.toml Release/src
+
+      - name: 签出 winget-pkgs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DuckDuckStudio/winget-pkgs
+          path: winget-pkgs
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 签出 winget-tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: DuckDuckStudio/winget-tools
+          path: winget-tools
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 配置 Sundry
+        shell: bash
+        run: |-
+          # 设置 Git
+          git config --global user.name "Sundry Test Workflow"
+          git config --global user.email "SundryTestWorkflow@example.com"
+
+          # 获取 winget-pkgs 上游
+          cd "$GITHUB_WORKSPACE/winget-pkgs"
+          git remote add upstream https://github.com/microsoft/winget-pkgs.git
+          git fetch upstream
+          cd "$GITHUB_WORKSPACE"
+
+          # 设置 Sundry 配置
+          mkdir -p "$HOME/.config/DuckStudio/Sundry"
+          # 为了测试 sundry config update，这里的配置文件应该是旧的版本
+          echo "{
+            \"$schema\": \"https://duckduckstudio.github.io/yazicbs.github.io/Tools/Sundry/config/schema/1.1.json\",
+            \"version\": \"1.1\",
+            \"paths\": {
+              \"winget-pkgs\": \"${GITHUB_WORKSPACE//\\//}/winget-pkgs/\",
+              \"winget-tools\": \"${GITHUB_WORKSPACE//\\//}/winget-tools/\"
+            },
+            \"repos\": {
+              \"winget-pkgs\": \"DuckDuckStudio/winget-pkgs\",
+              \"winget-tools\": \"DuckDuckStudio/winget-tools\"
+            },
+            \"git\": {
+              \"signature\": false
+            },
+            \"github\": {
+              \"pr\": {
+                \"maintainer_can_modify\": false
+              }
+            },
+            \"tools\": {
+              \"verify\": {
+                \"check_url\": false,
+                \"show_warning_on_non-clean_windows\": false
+              },
+              \"prune\": {
+                \"remote\": {
+                  \"prune_merged_branches\": false,
+                  \"prune_closed_branches\": false
+                }
+              }
+            },
+            \"i18n\": {
+              \"lang\": \"zh-cn\"
+            }
+          }" > "$HOME/.config/DuckStudio/Sundry/config.json"
+          cat "$HOME/.config/DuckStudio/Sundry/config.json"
+
+      - name: 测试 - Sundry 基本命令
+        shell: bash
+        run: |-
+          echo "[DEBUG] 运行 uv run ./Release/src/sundry.py help"
+          uv run ./Release/src/sundry.py help
+          echo =================================================================
+          echo "[DEBUG] 运行 uv run ./Release/src/sundry.py ver"
+          uv run ./Release/src/sundry.py ver
+
+      - name: 测试 - config
+        shell: bash
+        run: |-
+          echo "[DEBUG] 运行 uv run ./Release/src/sundry.py config show"
+          uv run ./Release/src/sundry.py config show
+          echo =================================================================
+          echo "[DEBUG] 运行 uv run ./Release/src/sundry.py config update"
+          uv run ./Release/src/sundry.py config update
+          echo "[DEBUG] 运行 uv run ./Release/src/sundry.py config show"
+          uv run ./Release/src/sundry.py config show
+          echo =================================================================
+          # 这之后的修改对应新版配置文件
+          echo "[DEBUG] 运行 uv run ./Release/src/sundry.py config debug y"
+          uv run ./Release/src/sundry.py config debug y
+          echo "[DEBUG] 运行 uv run ./Release/src/sundry.py config show"
+          uv run ./Release/src/sundry.py config show
+
+      - name: 测试 - verify
+        shell: bash
+        if: ${{ runner.os == 'Windows' }}
+        run: |-
+          echo "[DEBUG] 运行 uv run ./Release/src/sundry.py verify KhronosGroup.VulkanSDK 1.4.363.0"
+          uv run ./Release/src/sundry.py verify KhronosGroup.VulkanSDK 1.4.363.0
+
+      - name: 测试 - reg
+        shell: bash
+        if: ${{ runner.os == 'Windows' }}
+        run: |-
+          echo "[DEBUG] 运行 uv run ./Release/src/sundry.py reg Vulkan"
+          uv run ./Release/src/sundry.py reg Vulkan
